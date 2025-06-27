@@ -1,7 +1,8 @@
 import warnings
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 
+import numpy as np
 import torch
 import xarray as xr
 from tensordict.tensordict import TensorDict
@@ -31,11 +32,11 @@ class XarrayDataset(torch.utils.data.Dataset):
         self,
         path: str,
         variables: Dict[str, List[str]],
-        dimension_indexers: Dict[str, list] | None = None,
+        dimension_indexers: Optional[Dict[str, list]] = None,
         filename_filter: Callable = lambda _: True,  # condition to keep file in dataset
         return_timestamp: bool = False,
         warning_on_nan: bool = False,
-        limit_examples: int | None = None,
+        limit_examples: Optional[int] = None,
     ):
         """
         Args:
@@ -49,31 +50,15 @@ class XarrayDataset(torch.utils.data.Dataset):
             warning_on_nan: Whether to log warning if nan data found.
             limit_examples: Return set number of examples in dataset
         """
-        self.filename_filter = filename_filter
         self.variables = variables
         self.dimension_indexers = dimension_indexers
         self.return_timestamp = return_timestamp
         self.warning_on_nan = warning_on_nan
+        self.filename_filter = filename_filter
         # Workaround to avoid calling ds.sel() after ds.transponse() to avoid OOM.
         self.already_ran_index_selection = False
 
-        if not Path(path).exists():
-            raise ValueError("Path does not exist:", path)
-
-        if Path(path).is_file() and "." in path.split("/")[-1]:
-            print("Single file detected. Loading single file ", path)
-            self.files = [path]
-        else:
-            files = list(Path(path).glob("*"))
-            if len(files) == 0:
-                raise ValueError("No files found under path:", path)
-
-            self.files = sorted(
-                [str(x) for x in files if filename_filter(x.name)],
-                key=lambda x: x.replace("6h", "06h").replace("0h", "00h"),
-            )
-            if len(self.files) == 0:
-                raise ValueError("filename_filter filtered all files.")
+        self._discover_files(path)
 
         file_extension = Path(self.files[0]).suffix
         engine = engine_mapping[file_extension]
@@ -97,6 +82,33 @@ class XarrayDataset(torch.utils.data.Dataset):
 
         self.cached_xrdataset = None
         self.cached_fileid = None
+
+    def _discover_files(self, path: str):
+        """Identifies and lists files in the given path."""
+        p = Path(path)
+
+        if not p.exists():
+            raise FileNotFoundError(f"Path does not exist: {path}")
+
+        if path.endswith(".zarr"):
+            raise NotImplementedError("Zarr stores are not supported.")
+        elif p.is_file():
+            print("Single file detected. Loading single file ", path)
+            self.files = [path]
+        else:
+            files = list(p.glob("*"))
+            if not files:
+                raise FileNotFoundError(f"No files found in directory: {path}")
+
+            self.files = sorted(
+                [str(f) for f in files if self.filename_filter(f.name)],
+                key=lambda f: f.replace("6h", "06h").replace("0h", "00h"),
+            )
+            if not self.files:
+                raise FileNotFoundError("No files remain after applying 'filename_filter'.")
+
+        # Store files as bytes for better memory handling
+        self.files = np.array(self.files, dtype=np.bytes_)
 
     def set_timestamp_bounds(self, low, high):
         self.timestamps = [
