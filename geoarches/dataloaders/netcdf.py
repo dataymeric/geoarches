@@ -8,16 +8,6 @@ import xarray as xr
 from tensordict.tensordict import TensorDict
 from tqdm import tqdm
 
-# Appropriate xarray engine for a given file extension
-engine_mapping = {
-    ".nc": "netcdf4",
-    ".nc4": "netcdf4",
-    ".h5": "h5netcdf",
-    ".hdf5": "h5netcdf",
-    ".grib": "cfgrib",
-    ".zarr": "zarr",
-}
-
 
 class XarrayDataset(torch.utils.data.Dataset):
     """
@@ -59,10 +49,6 @@ class XarrayDataset(torch.utils.data.Dataset):
         self.already_ran_index_selection = False
 
         self._discover_files(path)
-
-        file_extension = Path(self.files[0]).suffix
-        engine = engine_mapping[file_extension]
-        self.xr_options = dict(engine=engine, cache=True)
 
         self.timestamps = []
 
@@ -109,6 +95,27 @@ class XarrayDataset(torch.utils.data.Dataset):
 
         # Store files as bytes for better memory handling
         self.files = np.array(self.files, dtype=np.bytes_)
+        self._set_xarray_engine()
+
+    def _set_xarray_engine(self):
+        """Determines the appropriate xarray engine for opening files."""
+        engine_mapping = {
+            ".nc": "netcdf4",
+            ".nc4": "netcdf4",
+            ".h5": "h5netcdf",
+            ".hdf5": "h5netcdf",
+            ".grib": "cfgrib",
+            # ".zarr": "zarr",
+        }
+
+        file_extension = Path(self.files[0].decode("UTF-8")).suffix
+        engine = engine_mapping.get(file_extension)
+        if engine is None:
+            warnings.warn(
+                f"Unsupported file extension: '{file_extension}'."
+                "xarray will attempt to use a default engine."
+            )
+        self.xr_options = {"engine": engine, "cache": True}
 
     def set_timestamp_bounds(self, low, high):
         self.timestamps = [
