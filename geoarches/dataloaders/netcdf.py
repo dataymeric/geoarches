@@ -49,24 +49,9 @@ class XarrayDataset(torch.utils.data.Dataset):
         self.already_ran_index_selection = False
 
         self._discover_files(path)
+        self._build_index(limit_examples)
 
-        self.timestamps = []
-
-        for fid, f in tqdm(enumerate(self.files)):
-            with xr.open_dataset(f, **self.xr_options) as obs:
-                file_stamps = [(fid, i, t) for (i, t) in enumerate(obs.time.to_numpy())]
-                self.timestamps.extend(file_stamps)
-            if (
-                limit_examples and len(self.timestamps) > limit_examples
-            ):  # get fraction of full dataset
-                print("Limiting number of examples loaded to", limit_examples)
-                self.timestamps = self.timestamps[:limit_examples]
-                break
-
-        self.timestamps = sorted(self.timestamps, key=lambda x: x[-1])  # sort by timestamp
-        self.id2pt = dict(enumerate(self.timestamps))
-
-        self.cached_xrdataset = None
+        self.cached_dataset = None
         self.cached_fileid = None
 
     def _discover_files(self, path: str):
@@ -117,14 +102,31 @@ class XarrayDataset(torch.utils.data.Dataset):
             )
         self.xr_options = {"engine": engine, "cache": True}
 
+    def _build_index(self, limit_examples: Optional[int] = None):
+        """Builds an index mapping for timestamps."""
+        timestamps = []
+
+        for fid, f_path_bytes in tqdm(enumerate(self.files), desc="Indexing files"):
+            f_path = f_path_bytes.decode("UTF-8")
+            with xr.open_dataset(f_path, **self.xr_options) as ds:
+                file_stamps = [(fid, i, t) for (i, t) in enumerate(ds.time.to_numpy())]
+                timestamps.extend(file_stamps)
+            if limit_examples and len(self.timestamps) > limit_examples:
+                print(f"Limiting number of examples loaded to {limit_examples}.")
+                timestamps = timestamps[:limit_examples]
+                break
+
+        # Store timestamps as numpy array for better memory handling
+        self.timestamps = np.array(sorted(timestamps, key=lambda x: x[-1]), dtype=np.int64)
+
     def set_timestamp_bounds(self, low, high):
-        self.timestamps = [
-            x for x in self.timestamps if low <= x[-1].astype("datetime64[s]") < high
-        ]
-        self.id2pt = dict(enumerate(self.timestamps))
+        mask = (self.timestamps[:, -1].astype("datetime64[ns]") >= low) & (
+            self.timestamps[:, -1].astype("datetime64[ns]") < high
+        )
+        self.timestamps = self.timestamps[mask]
 
     def __len__(self):
-        return len(self.id2pt)
+        return len(self.timestamps)
 
     def convert_to_tensordict(self, xr_dataset):
         """
@@ -148,15 +150,17 @@ class XarrayDataset(torch.utils.data.Dataset):
         return tdict
 
     def __getitem__(self, i, return_timestamp=False):
-        file_id, line_id, timestamp = self.id2pt[i]
+        file_id, line_id, timestamp = self.timestamps[i]
 
         if self.cached_fileid != file_id:
-            if self.cached_xrdataset is not None:
-                self.cached_xrdataset.close()
-            self.cached_xrdataset = xr.open_dataset(self.files[file_id], **self.xr_options)
+            if self.cached_dataset is not None:
+                self.cached_dataset.close()
+            self.cached_dataset = xr.open_dataset(
+                self.files[file_id].decode("UTF-8"), **self.xr_options
+            )
             self.cached_fileid = file_id
 
-        obsi = self.cached_xrdataset.isel(time=line_id)
+        obsi = self.cached_dataset.isel(time=line_id)
         tdict = self.convert_to_tensordict(obsi)
 
         if self.warning_on_nan:
@@ -164,7 +168,6 @@ class XarrayDataset(torch.utils.data.Dataset):
                 warnings.warn(f"NaN values detected in {file_id} {line_id} {self.files[file_id]}")
 
         if return_timestamp or self.return_timestamp:
-            timestamp = self.cached_xrdataset.time[line_id].values.item()
-            timestamp = torch.tensor(timestamp // 10**9, dtype=torch.int32)
+            timestamp = torch.tensor(timestamp // 10**9, dtype=torch.int32)  # time in seconds
             return tdict, timestamp
         return tdict

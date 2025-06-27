@@ -332,8 +332,7 @@ class Era5Forecast(Era5Dataset):
         out = dict()
         #  load current state
         out["timestamp"] = torch.tensor(
-            self.id2pt[i][2].item() // 10**9,  # how to convert to tensor ?
-            dtype=torch.int32,
+            self.timestamps[i][2] // 10**9, dtype=torch.int32
         )  # time in seconds
 
         out["state"] = super().__getitem__(i)
@@ -358,7 +357,7 @@ class Era5Forecast(Era5Dataset):
 
         if self.load_clim:
             clim_xr = xr.open_dataset(self.clim_path)
-            timestamp = self.id2pt[i][2]
+            timestamp = self.timestamps[i][2]
             doy = np.datetime64(timestamp, "D") - np.datetime64(timestamp, "Y") + 1
             hour = (timestamp.astype("datetime64[h]") - timestamp.astype("datetime64[D]")).astype(
                 int

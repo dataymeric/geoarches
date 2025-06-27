@@ -153,8 +153,7 @@ class DCPPForecast(XarrayDataset):
         out["state"] = super().__getitem__(i)
 
         out["timestamp"] = torch.tensor(
-            self.id2pt[i][2].item() // 10**9,
-            dtype=torch.int32,
+            self.timestamps[i][2] // 10**9, dtype=torch.int32
         )  # time in seconds
         times = pd.to_datetime(out["timestamp"].cpu().numpy() * 10**9).tz_localize(None)
         current_year = (
