@@ -62,11 +62,13 @@ class XarrayDataset(torch.utils.data.Dataset):
             raise FileNotFoundError(f"Path does not exist: {path}")
 
         if path.endswith(".zarr"):
-            raise NotImplementedError("Zarr stores are not supported.")
+            print(f"Zarr store detected: {path}.")
+            self.files = [path]
         elif p.is_file():
-            print("Single file detected. Loading single file ", path)
+            print(f"Single file detected: {path}.")
             self.files = [path]
         else:
+            print(f"Directory detected. Searching for files in: {path}")
             files = list(p.glob("*"))
             if not files:
                 raise FileNotFoundError(f"No files found in directory: {path}")
@@ -90,14 +92,14 @@ class XarrayDataset(torch.utils.data.Dataset):
             ".h5": "h5netcdf",
             ".hdf5": "h5netcdf",
             ".grib": "cfgrib",
-            # ".zarr": "zarr",
+            ".zarr": "zarr",
         }
 
         file_extension = Path(self.files[0].decode("UTF-8")).suffix
         engine = engine_mapping.get(file_extension)
         if engine is None:
             warnings.warn(
-                f"Unsupported file extension: '{file_extension}'."
+                f"Unrecognized file extension: '{file_extension}'."
                 "xarray will attempt to use a default engine."
             )
         self.xr_options = {"engine": engine, "cache": True}
