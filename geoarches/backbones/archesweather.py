@@ -1,4 +1,4 @@
-import importlib
+import importlib.resources
 
 import numpy as np
 import torch
@@ -9,7 +9,7 @@ from tensordict import TensorDict
 from timm.layers.mlp import SwiGLU
 
 import geoarches.stats as geoarches_stats
-from geoarches.backbones.archesweather_layers import ICNR_init
+from geoarches.backbones.archesweather_layers import icnr_
 
 from .archesweather_layers import (
     CondBasicLayer,
@@ -86,12 +86,12 @@ class WeatherEncodeDecodeLayer(nn.Module):
             bias=0,
         )
         self.pixelshuffle = nn.PixelShuffle(patch_size[-1])
-        ICNR_init(
+        icnr_(
             self.surface_deconv.weight,
             initializer=nn.init.kaiming_normal_,
             upscale_factor=patch_size[-1],
         )
-        ICNR_init(
+        icnr_(
             self.level_deconv.weight,
             initializer=nn.init.kaiming_normal_,
             upscale_factor=patch_size[-1],
@@ -132,7 +132,7 @@ class WeatherEncodeDecodeLayer(nn.Module):
         surface = self.surface_proj(surface)
         level = self.level_proj(self.level_padder(level))
 
-        x = torch.concat([surface.unsqueeze(2), level], dim=2)
+        x = torch.concat([surface.unsqueeze(2), level], dim=2)  # B C Z H W
         return x
 
     def decode(self, x):

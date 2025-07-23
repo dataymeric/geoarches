@@ -1,7 +1,8 @@
 # adapted from https://github.com/lizhuoq/WeatherLearn/blob/master/weatherlearn/models/pangu/pangu.py
 
 import torch
-from timm.models.layers import DropPath, trunc_normal_
+from einops import rearrange
+from timm.layers import DropPath, trunc_normal_
 from torch import nn
 
 from .weatherlearn_utils.crop import crop3d
@@ -46,28 +47,24 @@ class Conv3dSimple(nn.Module):
         return x
 
 
-# first, here is an implementation for subpixel convolution
+def icnr_(tensor, upscale_factor=2.0, initializer=nn.init.kaiming_normal_, *args, **kwargs):
+    """ICNR initialization for sub-pixel convolution.
 
+    This method is described in `Checkerboard artifact free sub-pixel convolution`
+    - Andrew A. et al. (2017).
 
-# borrowed from
-# https://gist.github.com/A03ki/2305398458cb8e2155e8e81333f0a965
-# def ICNR(tensor, initializer, upscale_factor=2, *args, **kwargs):
-#     "tensor: the 2-dimensional Tensor or more"
-#     upscale_factor_squared = upscale_factor * upscale_factor
-#     assert tensor.shape[0] % upscale_factor_squared == 0, (
-#         "The size of the first dimension: "
-#         f"tensor.shape[0] = {tensor.shape[0]}"
-#         " is not divisible by square of upscale_factor: "
-#         f"upscale_factor = {upscale_factor}"
-#     )
-#     sub_kernel = torch.empty(tensor.shape[0] // upscale_factor_squared, *tensor.shape[1:])
-#     sub_kernel = initializer(sub_kernel, *args, **kwargs)
-#     return sub_kernel.repeat_interleave(upscale_factor_squared, dim=0)
+    Args:
+        tensor (torch.Tensor): an n-dimensional tensor.
+        upscale_factor (int, optional): factor to increase spatial resolution by.
+        initializer (callable, optional): initializer function to be used for the sub-kernel.
+            Default: `nn.init.kaiming_normal_`.
+        *args: additional arguments to be passed to the initializer.
+        **kwargs: additional keyword arguments to be passed to the initializer.
 
-
-def ICNR_init(tensor, initializer, upscale_factor=2, *args, **kwargs):  # noqa N802
-    "tensor: the 2-dimensional Tensor or more"
-    upscale_factor_squared = upscale_factor * upscale_factor
+    Note:
+        Adapted from https://gist.github.com/A03ki/2305398458cb8e2155e8e81333f0a965
+    """
+    upscale_factor_squared = upscale_factor**2
     assert tensor.shape[0] % upscale_factor_squared == 0, (
         "The size of the first dimension: "
         f"tensor.shape[0] = {tensor.shape[0]}"
@@ -76,8 +73,8 @@ def ICNR_init(tensor, initializer, upscale_factor=2, *args, **kwargs):  # noqa N
     )
     sub_kernel = torch.empty(tensor.shape[0] // upscale_factor_squared, *tensor.shape[1:])
     sub_kernel = initializer(sub_kernel, *args, **kwargs)
-    new_tensor = sub_kernel.repeat_interleave(upscale_factor_squared, dim=0)
-    tensor.data.copy_(new_tensor)
+    with torch.no_grad():
+        return sub_kernel.repeat_interleave(upscale_factor_squared, dim=0)
 
 
 class Upsample(nn.Module):
@@ -159,11 +156,22 @@ class Downsample(nn.Module):
         in_pl, in_lat, in_lon = self.input_resolution
         out_pl, out_lat, out_lon = self.output_resolution
         x = x.reshape(B, in_pl, in_lat, in_lon, C)
+        x = rearrange("b (z h w) c -> b c z h w", z=in_pl, h=in_lat, w=in_lon, c=C)
 
         # Padding the input to facilitate downsampling
-        x = self.pad(x.permute(0, -1, 1, 2, 3)).permute(0, 2, 3, 4, 1)
-        x = x.reshape(B, in_pl, out_lat, 2, out_lon, 2, C).permute(0, 1, 2, 4, 3, 5, 6)
-        x = x.reshape(B, out_pl * out_lat * out_lon, 4 * C)
+        x = self.pad(x)
+        x = rearrange(
+            x,
+            "b c z (h dh) (w dw) -> b (z h w) (dh dw c)",
+            dh=2,
+            dw=2,
+            z=out_pl,
+            h=out_lat,
+            w=out_lon,
+            c=C,
+        )
+        # x = x.reshape(B, in_pl, out_lat, 2, out_lon, 2, C).permute(0, 1, 2, 4, 3, 5, 6)
+        # x = x.reshape(B, out_pl * out_lat * out_lon, 4 * C)
 
         x = self.norm(x)
         x = self.linear(x)
@@ -178,7 +186,6 @@ class Mlp(nn.Module):
         out_features=None,
         act_layer=nn.GELU,
         drop=0.0,
-        **kwargs,
     ):
         super().__init__()
         out_features = out_features or in_features
