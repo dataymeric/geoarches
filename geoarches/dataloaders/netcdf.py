@@ -1,4 +1,5 @@
 import warnings
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -49,6 +50,7 @@ class XarrayDataset(torch.utils.data.Dataset):
         self.already_ran_index_selection = False
 
         self._discover_files(path)
+        self._set_xarray_engine()
         self._build_index(limit_examples)
 
         self.cached_dataset = None
@@ -82,7 +84,6 @@ class XarrayDataset(torch.utils.data.Dataset):
 
         # Store files as bytes for better memory handling
         self.files = np.array(self.files, dtype=np.bytes_)
-        self._set_xarray_engine()
 
     def _set_xarray_engine(self):
         """Determines the appropriate xarray engine for opening files."""
@@ -107,7 +108,6 @@ class XarrayDataset(torch.utils.data.Dataset):
     def _build_index(self, limit_examples: Optional[int] = None):
         """Builds an index mapping for timestamps."""
         timestamps = []
-
         for fid, f_path_bytes in tqdm(enumerate(self.files), desc="Indexing files"):
             f_path = f_path_bytes.decode("UTF-8")
             with xr.open_dataset(f_path, **self.xr_options) as ds:
@@ -162,12 +162,16 @@ class XarrayDataset(torch.utils.data.Dataset):
             )
             self.cached_fileid = file_id
 
-        obsi = self.cached_dataset.isel(time=line_id)
-        tdict = self.convert_to_tensordict(obsi)
+        obs = self.cached_dataset.isel(time=line_id)
+        tdict = self.convert_to_tensordict(obs)
 
         if self.warning_on_nan:
             if any([x.isnan().any().item() for x in tdict.values()]):
-                warnings.warn(f"NaN values detected in {file_id} {line_id} {self.files[file_id]}")
+                ts_readable = datetime.fromtimestamp(timestamp // 10**9, tz=timezone.utc).isoformat()
+                warnings.warn(
+                    f"NaN values detected for {ts_readable} in file #{file_id}, line #{line_id}"
+                    f" ({self.files[file_id]})"
+                )
 
         if return_timestamp or self.return_timestamp:
             timestamp = torch.tensor(timestamp // 10**9, dtype=torch.int32)  # time in seconds
